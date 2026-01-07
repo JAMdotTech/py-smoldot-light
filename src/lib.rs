@@ -27,6 +27,7 @@ pub struct SmoldotClient {
 
 #[pymethods]
 impl SmoldotClient {
+    #[pyo3(signature = (user_agent_name=None, user_agent_version=None))]
     #[new]
     pub fn new(user_agent_name: Option<String>, user_agent_version: Option<String>) -> Self {
         let name = user_agent_name.unwrap_or_else(|| "py-smoldot-light".to_string());
@@ -72,7 +73,7 @@ impl SmoldotClient {
         let (tx, rx) = unbounded::<String>();
         let tx_for_thread = tx.clone();
 
-        if let Some(mut responses) = responses {
+        if let Some(responses) = responses {
             std::thread::spawn(move || {
                 // Pseudocode: exact API depends on JsonRpcResponses type.
                 // The docs indicate it's a "Stream of JSON-RPC responses".
@@ -108,7 +109,7 @@ impl SmoldotClient {
 
         let mut guard = self.inner.lock();
         guard
-            .json_rpc_request(st.chain_id, request)
+            .json_rpc_request(request, st.chain_id)
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e:?}")))?;
 
         Ok(())
