@@ -1,9 +1,14 @@
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use parking_lot::Mutex;
 use pyo3::prelude::*;
-use smoldot_light::{platform::DefaultPlatform, AddChainConfig, Client, ChainId};
+use pyo3::types::PyModule;
+use pyo3::Bound;
+use smoldot_light::{
+    platform::DefaultPlatform, AddChainConfig, AddChainConfigJsonRpc, Client, ChainId,
+};
 
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 struct ChainState {
@@ -16,7 +21,7 @@ struct ChainState {
 
 #[pyclass]
 pub struct SmoldotClient {
-    inner: Arc<Mutex<Client<DefaultPlatform, ()>>>,
+    inner: Arc<Mutex<Client<Arc<DefaultPlatform>, ()>>>,
     chains: Arc<Mutex<HashMap<u64, ChainState>>>, // expose chain ids as u64 in Python
 }
 
@@ -28,7 +33,7 @@ impl SmoldotClient {
         let ver = user_agent_version.unwrap_or_else(|| "0.1.0".to_string());
 
         let platform = DefaultPlatform::new(name.into(), ver.into());
-        let client: Client<DefaultPlatform, ()> = Client::new(platform);
+        let client: Client<Arc<DefaultPlatform>, ()> = Client::new(platform);
 
         Self {
             inner: Arc::new(Mutex::new(client)),
@@ -45,34 +50,42 @@ impl SmoldotClient {
 
         // Minimal config: you will likely want to expose more knobs later.
         let cfg = AddChainConfig {
-            specification: chain_spec_json,
-            // Use defaults for the rest; adjust as needed based on AddChainConfig docs.
-            ..Default::default()
+            user_data: (),
+            specification: &chain_spec_json,
+            database_content: "",
+            potential_relay_chains: std::iter::empty(),
+            json_rpc: AddChainConfigJsonRpc::Enabled {
+                max_pending_requests: NonZeroU32::new(128).unwrap(),
+                max_subscriptions: 1024,
+            },
         };
 
         let success = guard
             .add_chain(cfg)
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e:?}")))?;
 
-        let chain_id = success.chain_id();
-        let chain_id_u64 = chain_id.into_u64(); // if not available, you can map via your own counter
+        let chain_id = success.chain_id;
+        let chain_id_u64 = usize::from(chain_id) as u64;
 
         // Drain responses in a background thread into a channel.
-        let mut responses = success.json_rpc_responses();
+        let responses = success.json_rpc_responses;
         let (tx, rx) = unbounded::<String>();
+        let tx_for_thread = tx.clone();
 
-        std::thread::spawn(move || {
-            // Pseudocode: exact API depends on JsonRpcResponses type.
-            // The docs indicate it's a "Stream of JSON-RPC responses". :contentReference[oaicite:6]{index=6}
-            //
-            // Implement using futures-lite / StreamExt if needed.
-            //
-            // while let Some(msg) = futures_lite::future::block_on(responses.next()) {
-            //     let _ = tx.send(msg);
-            // }
+        if let Some(mut responses) = responses {
+            std::thread::spawn(move || {
+                // Pseudocode: exact API depends on JsonRpcResponses type.
+                // The docs indicate it's a "Stream of JSON-RPC responses".
+                //
+                // Implement using futures-lite / StreamExt if needed.
+                //
+                // while let Some(msg) = futures_lite::future::block_on(responses.next()) {
+                //     let _ = tx_for_thread.send(msg);
+                // }
 
-            let _ = (responses, tx);
-        });
+                let _ = (responses, tx_for_thread);
+            });
+        }
 
         self.chains.lock().insert(
             chain_id_u64,
@@ -120,7 +133,7 @@ impl SmoldotClient {
 }
 
 #[pymodule]
-fn py_smoldot_light(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn py_smoldot_light(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SmoldotClient>()?;
     Ok(())
 }
