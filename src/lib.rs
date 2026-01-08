@@ -10,7 +10,6 @@ use smoldot_light::{
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::Duration;
 
 struct ChainState {
     chain_id: ChainId,
@@ -36,7 +35,7 @@ impl SmoldotClient {
         user_agent_version: Option<String>,
         response_callback: Option<Py<PyAny>>,
     ) -> Self {
-        pyo3::prepare_freethreaded_python();
+        Python::initialize();
         let name = user_agent_name.unwrap_or_else(|| "py-smoldot-light".to_string());
         let ver = user_agent_version.unwrap_or_else(|| "0.1.0".to_string());
 
@@ -85,7 +84,7 @@ impl SmoldotClient {
         if let Some(mut responses) = responses {
             std::thread::spawn(move || {
                 while let Some(msg) = futures_lite::future::block_on(responses.next()) {
-                    Python::with_gil(|py| {
+                    Python::attach(|py| {
                         let guard = response_callback.lock();
                         if let Some(callback) = guard.as_ref() {
                             if let Err(err) = callback.call1(py, (msg.clone(),)) {
