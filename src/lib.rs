@@ -10,6 +10,7 @@ use smoldot_light::{
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::Duration;
 
 struct ChainState {
     chain_id: ChainId,
@@ -23,13 +24,19 @@ struct ChainState {
 pub struct SmoldotClient {
     inner: Arc<Mutex<Client<Arc<DefaultPlatform>, ()>>>,
     chains: Arc<Mutex<HashMap<u64, ChainState>>>, // expose chain ids as u64 in Python
+    response_callback: Arc<Mutex<Option<Py<PyAny>>>>,
 }
 
 #[pymethods]
 impl SmoldotClient {
-    #[pyo3(signature = (user_agent_name=None, user_agent_version=None))]
+    #[pyo3(signature = (user_agent_name=None, user_agent_version=None, response_callback=None))]
     #[new]
-    pub fn new(user_agent_name: Option<String>, user_agent_version: Option<String>) -> Self {
+    pub fn new(
+        user_agent_name: Option<String>,
+        user_agent_version: Option<String>,
+        response_callback: Option<Py<PyAny>>,
+    ) -> Self {
+        pyo3::prepare_freethreaded_python();
         let name = user_agent_name.unwrap_or_else(|| "py-smoldot-light".to_string());
         let ver = user_agent_version.unwrap_or_else(|| "0.1.0".to_string());
 
@@ -39,6 +46,7 @@ impl SmoldotClient {
         Self {
             inner: Arc::new(Mutex::new(client)),
             chains: Arc::new(Mutex::new(HashMap::new())),
+            response_callback: Arc::new(Mutex::new(response_callback)),
         }
     }
 
@@ -73,18 +81,22 @@ impl SmoldotClient {
         let (tx, rx) = unbounded::<String>();
         let tx_for_thread = tx.clone();
 
-        if let Some(responses) = responses {
+        let response_callback = self.response_callback.clone();
+        if let Some(mut responses) = responses {
             std::thread::spawn(move || {
-                // Pseudocode: exact API depends on JsonRpcResponses type.
-                // The docs indicate it's a "Stream of JSON-RPC responses".
-                //
-                // Implement using futures-lite / StreamExt if needed.
-                //
-                // while let Some(msg) = futures_lite::future::block_on(responses.next()) {
-                //     let _ = tx_for_thread.send(msg);
-                // }
-
-                let _ = (responses, tx_for_thread);
+                while let Some(msg) = futures_lite::future::block_on(responses.next()) {
+                    Python::with_gil(|py| {
+                        let guard = response_callback.lock();
+                        if let Some(callback) = guard.as_ref() {
+                            if let Err(err) = callback.call1(py, (msg.clone(),)) {
+                                err.print(py);
+                            }
+                        }
+                    });
+                    if tx_for_thread.send(msg).is_err() {
+                        break;
+                    }
+                }
             });
         }
 
@@ -102,18 +114,67 @@ impl SmoldotClient {
 
     /// Queue a JSON-RPC request (string).
     pub fn json_rpc_request(&self, chain_id: u64, request: String) -> PyResult<()> {
-        let chains = self.chains.lock();
-        let st = chains.get(&chain_id).ok_or_else(|| {
-            PyErr::new::<pyo3::exceptions::PyKeyError, _>("Unknown chain_id")
-        })?;
+        let chain_id = {
+            let chains = self.chains.lock();
+            let st = chains.get(&chain_id).ok_or_else(|| {
+                PyErr::new::<pyo3::exceptions::PyKeyError, _>("Unknown chain_id")
+            })?;
+            st.chain_id
+        };
 
         let mut guard = self.inner.lock();
         guard
-            .json_rpc_request(request, st.chain_id)
+            .json_rpc_request(request, chain_id)
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e:?}")))?;
 
         Ok(())
     }
+
+    /// Queue a JSON-RPC request and block until the next response arrives.
+    ///
+    /// Note: this assumes only one outstanding request per chain. If multiple
+    /// requests are in-flight, responses may not match the request you sent.
+    // pub fn json_rpc_request_blocking(
+    //     &self,
+    //     chain_id: u64,
+    //     request: String,
+    //     timeout_ms: Option<u64>,
+    // ) -> PyResult<String> {
+    //     let (chain_id, rx) = {
+    //         let chains = self.chains.lock();
+    //         let st = chains.get(&chain_id).ok_or_else(|| {
+    //             PyErr::new::<pyo3::exceptions::PyKeyError, _>("Unknown chain_id")
+    //         })?;
+    //         (st.chain_id, st.rx.clone())
+    //     };
+    //
+    //     let mut guard = self.inner.lock();
+    //     guard
+    //         .json_rpc_request(request, chain_id)
+    //         .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e:?}")))?;
+    //
+    //     let response = if let Some(timeout_ms) = timeout_ms {
+    //         rx.recv_timeout(Duration::from_millis(timeout_ms))
+    //             .map_err(|err| match err {
+    //                 crossbeam_channel::RecvTimeoutError::Timeout => {
+    //                     PyErr::new::<pyo3::exceptions::PyTimeoutError, _>(
+    //                         "Timed out waiting for JSON-RPC response",
+    //                     )
+    //                 }
+    //                 crossbeam_channel::RecvTimeoutError::Disconnected => {
+    //                     PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(
+    //                         "Response channel closed",
+    //                     )
+    //                 }
+    //             })?
+    //     } else {
+    //         rx.recv().map_err(|_| {
+    //             PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("Response channel closed")
+    //         })?
+    //     };
+    //
+    //     Ok(response)
+    // }
 
     /// Drain any already-collected responses (non-blocking).
     pub fn drain_responses(&self, chain_id: u64, max: usize) -> PyResult<Vec<String>> {

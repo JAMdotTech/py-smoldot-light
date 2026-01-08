@@ -39,6 +39,16 @@ for msg in responses:
 ## Getting a Polkadot Chain Spec
 You can fetch a live Polkadot chain spec JSON from a running node:
 
+```python
+from substrateinterface import SubstrateInterface
+
+substrate = SubstrateInterface(
+    url="ws://127.0.0.1:9944"
+)
+
+response = substrate.rpc_request(method="sync_state_genSyncSpec", params=[False])
+```
+or
 ```bash
 curl -H "Content-Type: application/json" \
   -d '{"id":1,"jsonrpc":"2.0","method":"sync_state_genSyncSpec","params":[]}' \
