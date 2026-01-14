@@ -4,7 +4,7 @@ from pathlib import Path
 from substrateinterface import SubstrateInterface
 
 substrate = SubstrateInterface(
-    url="wss://kusama.public.curie.radiumblock.co/ws"
+    url="ws://127.0.0.1"
 )
 
 response = substrate.rpc_request(method="sync_state_genSyncSpec", params=[False])
