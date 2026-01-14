@@ -1,11 +1,17 @@
 [package]
-name = "py-smoldot-light"
+name = "smoldot-light"
+description = "Python bindings for the smoldot_light Rust crate."
 version = "0.1.0"
 edition = "2021"
+authors=["JAMdot Technologies"]
+repository = "https://github.com/JAMdotTech/py-smoldot-light"
+homepage = "https://github.com/JAMdotTech/py-smoldot-light"
+license = "Apache-2.0"
+readme = "README.md"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [lib]
-name = "py_smoldot_light"
+name = "smoldot_light"
 crate-type = ["cdylib"]
 
 [dependencies]

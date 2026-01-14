@@ -17,7 +17,7 @@ maturin develop
 
 ## Example Usage (Python)
 ```python
-from py_smoldot_light import SmoldotClient
+from smoldot_light import SmoldotClient
 
 client = SmoldotClient()
 
@@ -25,19 +25,22 @@ client = SmoldotClient()
 with open("polkadot.json", "r", encoding="utf-8") as f:
     chain_spec = f.read()
 
-chain_id = client.add_chain(chain_spec)
+relay_chain_id = client.add_chain(chain_spec)
+
+# If you are connecting a parachain, pass the relay chain id(s).
+# asset_hub_id = client.add_chain(asset_hub_spec, relay_chain_ids=[relay_chain_id])
 
 # Send a JSON-RPC request.
-client.json_rpc_request(chain_id, '{"id":1,"jsonrpc":"2.0","method":"system_name","params":[]}')
+client.json_rpc_request(relay_chain_id, '{"id":1,"jsonrpc":"2.0","method":"system_name","params":[]}')
 
 # Drain any available responses (non-blocking).
-responses = client.drain_responses(chain_id, max=10)
+responses = client.drain_responses(relay_chain_id, max=10)
 for msg in responses:
     print(msg)
 ```
 
-## Getting a Polkadot Chain Spec
-You can fetch a live Polkadot chain spec JSON from a running node:
+## Getting a Substrate Chain Spec
+You can fetch a live Substrate chain spec JSON from a running node:
 
 ```python
 from substrateinterface import SubstrateInterface
@@ -47,12 +50,6 @@ substrate = SubstrateInterface(
 )
 
 response = substrate.rpc_request(method="sync_state_genSyncSpec", params=[False])
-```
-or
-```bash
-curl -H "Content-Type: application/json" \
-  -d '{"id":1,"jsonrpc":"2.0","method":"sync_state_genSyncSpec","params":[]}' \
-  http://127.0.0.1:9933 > polkadot.json
 ```
 
 ## Notes

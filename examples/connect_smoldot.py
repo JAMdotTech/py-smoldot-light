@@ -1,5 +1,5 @@
 from time import sleep
-from py_smoldot_light import SmoldotClient
+from smoldot_light import SmoldotClient
 
 # def on_response(msg: str):
 #     print("RPC:", msg)

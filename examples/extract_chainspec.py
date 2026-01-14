@@ -4,12 +4,12 @@ from pathlib import Path
 from substrateinterface import SubstrateInterface
 
 substrate = SubstrateInterface(
-    url="wss://polkadot-rpc.publicnode.com"
+    url="wss://kusama.public.curie.radiumblock.co/ws"
 )
 
 response = substrate.rpc_request(method="sync_state_genSyncSpec", params=[False])
 
-output_path = Path("../chains/polkadot.json")
+output_path = Path("../chains/kusama.json")
 output_path.parent.mkdir(parents=True, exist_ok=True)
 
 result = response.get("result", response)

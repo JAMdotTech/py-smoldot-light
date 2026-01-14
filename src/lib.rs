@@ -52,8 +52,29 @@ impl SmoldotClient {
     /// Add a chain.
     ///
     /// `chain_spec_json` is the chain specification JSON string (Polkadot, Kusama, etc).
+    /// `relay_chain_ids` optionally links a parachain to its relay chain(s).
     /// Returns a numeric chain id usable from Python.
-    pub fn add_chain(&self, chain_spec_json: String) -> PyResult<u64> {
+    #[pyo3(signature = (chain_spec_json, relay_chain_ids=None))]
+    pub fn add_chain(
+        &self,
+        chain_spec_json: String,
+        relay_chain_ids: Option<Vec<u64>>,
+    ) -> PyResult<u64> {
+        let relay_chain_ids: Vec<ChainId> = match relay_chain_ids {
+            Some(ids) => {
+                let chains = self.chains.lock();
+                let mut out = Vec::with_capacity(ids.len());
+                for id in ids {
+                    let st = chains.get(&id).ok_or_else(|| {
+                        PyErr::new::<pyo3::exceptions::PyKeyError, _>("Unknown relay chain_id")
+                    })?;
+                    out.push(st.chain_id);
+                }
+                out
+            }
+            None => Vec::new(),
+        };
+
         let mut guard = self.inner.lock();
 
         // Minimal config: you will likely want to expose more knobs later.
@@ -61,7 +82,7 @@ impl SmoldotClient {
             user_data: (),
             specification: &chain_spec_json,
             database_content: "",
-            potential_relay_chains: std::iter::empty(),
+            potential_relay_chains: relay_chain_ids.into_iter(),
             json_rpc: AddChainConfigJsonRpc::Enabled {
                 max_pending_requests: NonZeroU32::new(128).unwrap(),
                 max_subscriptions: 1024,
@@ -193,7 +214,7 @@ impl SmoldotClient {
     }
 }
 
-#[pymodule]
+#[pymodule (name="smoldot_light")]
 fn py_smoldot_light(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SmoldotClient>()?;
     Ok(())

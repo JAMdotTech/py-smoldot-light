@@ -1499,19 +1499,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "py-smoldot-light"
-version = "0.1.0"
-dependencies = [
- "crossbeam-channel",
- "futures-lite",
- "futures-timer",
- "parking_lot",
- "pyo3",
- "serde_json",
- "smoldot-light",
-]
-
-[[package]]
 name = "pyo3"
 version = "0.27.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1920,6 +1907,19 @@ dependencies = [
  "wasmtime",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "smoldot-light"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "futures-lite",
+ "futures-timer",
+ "parking_lot",
+ "pyo3",
+ "serde_json",
+ "smoldot-light 0.19.0",
 ]
 
 [[package]]
