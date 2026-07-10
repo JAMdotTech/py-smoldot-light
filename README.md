@@ -55,3 +55,15 @@ response = substrate.rpc_request(method="sync_state_genSyncSpec", params=[False]
 ## Notes
 - JSON-RPC requests are queued; responses are drained via `drain_responses`.
 - Chain specs are standard Substrate JSON spec files.
+
+## Free-threaded testing
+
+Run the concurrent extension test with the GIL disabled:
+
+```bash
+uv run --python 3.14t --with maturin maturin develop --release
+uv run --python 3.14t python -X gil=0 -m unittest -v tests/test_free_threading.py
+```
+
+The test is also suitable for a ThreadSanitizer-built CPython interpreter. Run it
+with `TSAN_OPTIONS=halt_on_error=1` to stop on the first reported race.
