@@ -214,7 +214,7 @@ impl SmoldotClient {
     }
 }
 
-#[pymodule (name="smoldot_light")]
+#[pymodule(name = "smoldot_light", gil_used = false)]
 fn py_smoldot_light(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SmoldotClient>()?;
     Ok(())
