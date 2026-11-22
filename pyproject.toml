@@ -18,4 +18,5 @@ classifiers = [
 dynamic = ["version"]
 
 [tool.maturin]
-features = ["pyo3/extension-module"]
+include = [{ path = "licenses/**/*", format = ["sdist", "wheel"] }, { path = "THIRD_PARTY_NOTICES.md", format = ["sdist", "wheel"] }]
+features = ["pyo3/extension-module", "jam"]

@@ -1,3 +1,6 @@
+#[cfg(feature = "jam")]
+mod jam;
+
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use parking_lot::Mutex;
 use pyo3::prelude::*;
@@ -217,5 +220,7 @@ impl SmoldotClient {
 #[pymodule (name="smoldot_light")]
 fn py_smoldot_light(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SmoldotClient>()?;
+    #[cfg(feature = "jam")]
+    m.add_class::<jam::JamSmoldotClient>()?;
     Ok(())
 }
