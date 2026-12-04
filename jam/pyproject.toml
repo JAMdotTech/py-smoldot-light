@@ -1,0 +1,32 @@
+[build-system]
+requires = ["maturin>=1.14.1,<2"]
+build-backend = "maturin"
+
+[project]
+name = "smoldot-jam"
+description = "Embedded Graypaper 0.8.1 JAM light client for Python"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "licenses/smoldot/LICENSE", "THIRD_PARTY_NOTICES.md"]
+authors = [{ name = "JAMdot Technologies", email = "devops@jamdot.tech" }]
+requires-python = ">=3.12,<3.15"
+classifiers = [
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+]
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/JAMdotTech/py-smoldot-light"
+
+[tool.maturin]
+features = ["pyo3/extension-module"]
+include = [
+    { path = "licenses/smoldot/LICENSE", format = ["sdist", "wheel"] },
+    { path = "THIRD_PARTY_NOTICES.md", format = ["sdist", "wheel"] },
+    { path = "tests/*.py", format = "sdist" },
+    { path = "tests/fixtures/*", format = "sdist" },
+]

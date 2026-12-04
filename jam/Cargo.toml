@@ -1,0 +1,24 @@
+[package]
+name = "smoldot-jam"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99.1"
+description = "Python binding for the embedded Graypaper 0.8.1 JAM light client"
+license = "Apache-2.0"
+repository = "https://github.com/JAMdotTech/py-smoldot-light"
+readme = "README.md"
+
+[lib]
+name = "smoldot_jam"
+crate-type = ["cdylib"]
+
+[dependencies]
+async-channel = "2.5"
+crossbeam-channel = "0.5"
+futures-lite = "2"
+futures-util = "0.3"
+parking_lot = "0.12"
+pyo3 = "0.27.2"
+serde_json = "1"
+smoldot-jam-core = { package = "smoldot", git = "https://github.com/arjanz/smoldot", rev = "1771e330c9ec4c39f880ac95f02c9474e778e31a", default-features = false, features = ["std"] }
+smoldot-jam-light = { package = "smoldot-light", git = "https://github.com/arjanz/smoldot", rev = "1771e330c9ec4c39f880ac95f02c9474e778e31a", default-features = false, features = ["std"] }
