@@ -27,5 +27,6 @@ features = ["pyo3/extension-module"]
 include = [
     { path = "licenses/smoldot/LICENSE", format = ["sdist", "wheel"] },
     { path = "THIRD_PARTY_NOTICES.md", format = ["sdist", "wheel"] },
-    { path = "tests/**/*", format = "sdist" },
+    { path = "tests/*.py", format = "sdist" },
+    { path = "tests/fixtures/*", format = "sdist" },
 ]
