@@ -3,7 +3,7 @@
 import base64
 import gzip
 import hashlib
-from importlib.metadata import version
+from importlib.metadata import metadata, version
 import json
 from pathlib import Path
 import threading
@@ -31,6 +31,8 @@ def specification():
 class JamBindingTests(unittest.TestCase):
     def test_installed_wheel_advertises_the_engine_protocol(self):
         self.assertEqual(version("smoldot-jam"), "0.1.0")
+        python_range = metadata("smoldot-jam")["Requires-Python"]
+        self.assertEqual({bound.strip() for bound in python_range.split(",")}, {">=3.12", "<3.15"})
         self.assertEqual(JamSmoldotClient.PROTOCOL_VERSION, "0.8.1")
         with gzip.open(SPEC, "rb") as spec:
             self.assertEqual(hashlib.sha256(spec.read()).hexdigest(),

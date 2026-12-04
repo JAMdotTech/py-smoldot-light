@@ -31,12 +31,12 @@ jobs:
             target: x86_64-pc-windows-msvc
             manylinux: 'off'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - name: Build PyPI-compatible wheel
-        uses: PyO3/maturin-action@86b9d133d34bc1b40018696f782949dac11bd380 # v1.49.4
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           working-directory: jam
           maturin-version: v1.14.1
@@ -57,7 +57,7 @@ jobs:
         run: |
           python -m pip install --only-binary=:all: smoldot-light==0.1.0
           python -c "from smoldot_light import SmoldotClient; from smoldot_jam import JamSmoldotClient; assert callable(SmoldotClient) and JamSmoldotClient.PROTOCOL_VERSION == '0.8.1'"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: jam-build-${{ matrix.platform.target }}-py${{ matrix.python }}
           path: jam/dist/*.whl
@@ -71,8 +71,8 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: '1.99.1'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
       - name: Check tag against package version
@@ -97,7 +97,7 @@ jobs:
           python -m pip install maturin==1.14.1
           maturin sdist --out dist
           python -m pip wheel --no-build-isolation --no-deps --wheel-dir "${{ runner.temp }}/jam-sdist-check" dist/*.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: jam-build-sdist
           path: jam/dist/*.tar.gz
@@ -107,10 +107,10 @@ jobs:
     needs: [wheels, source]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: jam-build-*
           path: dist
@@ -120,7 +120,7 @@ jobs:
           python -m pip install twine
           python -c "from pathlib import Path; dist = Path('dist'); assert len(list(dist.glob('smoldot_jam-*.whl'))) == 9; assert len(list(dist.glob('smoldot_jam-*.tar.gz'))) == 1"
           python -m twine check --strict dist/*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: smoldot-jam-distributions
           path: dist/*
@@ -134,7 +134,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: smoldot-jam-distributions
           path: dist

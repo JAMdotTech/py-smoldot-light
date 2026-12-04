@@ -49,5 +49,6 @@ python -m pytest -q
 The JAM release workflow builds and tests wheels on branch pushes and manual
 runs. Publishing requires a `jam-v<version>` tag matching the version in
 `Cargo.toml`.
-The PyPI pending Trusted Publisher uses owner `JAMdotTech`, repository
-`py-smoldot-light`, workflow `jam-release.yml`, and environment `pypi-jam`.
+The pending PyPI Trusted Publisher for `smoldot-jam` uses owner `JAMdotTech`,
+repository `py-smoldot-light`, workflow `jam-release.yml`, and environment
+`pypi-jam`.
