@@ -1,0 +1,141 @@
+name: JAM package
+
+on:
+  push:
+    branches: ['**']
+    tags: ['jam-v*']
+    paths: ['jam/**', '.github/workflows/jam-release.yml']
+  pull_request:
+    paths: ['jam/**', '.github/workflows/jam-release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    name: ${{ matrix.platform.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.platform.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13', '3.14']
+        platform:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            manylinux: '2_28'
+          - os: macos-15
+            target: aarch64-apple-darwin
+            manylinux: 'off'
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            manylinux: 'off'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build PyPI-compatible wheel
+        uses: PyO3/maturin-action@86b9d133d34bc1b40018696f782949dac11bd380 # v1.49.4
+        with:
+          working-directory: jam
+          maturin-version: v1.14.1
+          rust-toolchain: '1.99.1'
+          target: ${{ matrix.platform.target }}
+          manylinux: ${{ matrix.platform.manylinux }}
+          args: >-
+            --release --locked --compatibility pypi --out dist
+            --interpreter ${{ runner.os == 'Linux' && format('python{0}', matrix.python) || 'python' }}
+      - name: Test installed wheel
+        working-directory: jam
+        run: |
+          python -m pip install pytest
+          python -m pip install --no-deps --no-index --find-links dist smoldot-jam
+          python -m pytest -q
+      - name: Check co-installation with the Substrate binding
+        if: runner.os == 'Linux' && matrix.python == '3.13'
+        run: |
+          python -m pip install --only-binary=:all: smoldot-light==0.1.0
+          python -c "from smoldot_light import SmoldotClient; from smoldot_jam import JamSmoldotClient; assert callable(SmoldotClient) and JamSmoldotClient.PROTOCOL_VERSION == '0.8.1'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jam-build-${{ matrix.platform.target }}-py${{ matrix.python }}
+          path: jam/dist/*.whl
+          if-no-files-found: error
+
+  source:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: jam
+    env:
+      RUSTUP_TOOLCHAIN: '1.99.1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check tag against package version
+        if: github.ref_type == 'tag'
+        run: |
+          python - <<'PY'
+          import os
+          import tomllib
+
+          with open('Cargo.toml', 'rb') as manifest:
+              version = tomllib.load(manifest)['package']['version']
+          expected = f'jam-v{version}'
+          if os.environ['GITHUB_REF_NAME'] != expected:
+              raise SystemExit(f'The package manifest requires tag {expected}')
+          PY
+      - name: Test Rust request ownership
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo test --locked
+      - name: Build and verify the source distribution
+        run: |
+          python -m pip install maturin==1.14.1
+          maturin sdist --out dist
+          python -m pip wheel --no-build-isolation --no-deps --wheel-dir "${{ runner.temp }}/jam-sdist-check" dist/*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jam-build-sdist
+          path: jam/dist/*.tar.gz
+          if-no-files-found: error
+
+  distributions:
+    needs: [wheels, source]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: jam-build-*
+          path: dist
+          merge-multiple: true
+      - name: Validate release artifacts
+        run: |
+          python -m pip install twine
+          python -c "from pathlib import Path; dist = Path('dist'); assert len(list(dist.glob('smoldot_jam-*.whl'))) == 9; assert len(list(dist.glob('smoldot_jam-*.tar.gz'))) == 1"
+          python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoldot-jam-distributions
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: distributions
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/jam-v')
+    runs-on: ubuntu-24.04
+    environment: pypi-jam
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: smoldot-jam-distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

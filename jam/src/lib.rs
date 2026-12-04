@@ -1,7 +1,7 @@
-//! Bounded Python ownership around the separately pinned JAM light engine.
+//! Bounded Python ownership around the pinned JAM light engine.
 //!
-//! The legacy Substrate client remains independent. This worker owns all engine
-//! handles and moves only JSON text across the Python/native boundary.
+//! The worker owns all engine handles and moves only JSON text across the
+//! Python/native boundary.
 
 use async_channel::{Receiver as AsyncReceiver, Sender as AsyncSender};
 use crossbeam_channel::{bounded, Sender};
@@ -11,8 +11,8 @@ use parking_lot::Mutex;
 use pyo3::{exceptions, prelude::*};
 use serde_json::Value;
 use smoldot_jam_light::{
-    platform::DefaultPlatform, AddChainConfig, AddChainConfigJsonRpc, ChainId, Client,
-    JsonRpcResponses,
+    platform::{DefaultPlatform, PlatformRef},
+    AddChainConfig, AddChainConfigJsonRpc, ChainId, Client, HandleRpcError, JsonRpcResponses,
 };
 use std::{
     collections::HashMap,
@@ -28,6 +28,12 @@ use std::{
 type Reply<T> = Sender<Result<T, String>>;
 type Responses = JsonRpcResponses<Arc<DefaultPlatform>>;
 type Response = (u64, Option<String>, Responses);
+const DEFAULT_MAX_MESSAGE_SIZE: usize = 48 * 1024 * 1024;
+// Matches the pinned JAM JSON-RPC frontend's input limit.
+const MAX_RPC_REQUEST_BYTES: usize = 64 * 1024;
+const CANCEL_PREFIX: &str = r#"{"jsonrpc":"2.0","method":"jam_cancel","params":["#;
+const CANCEL_SUFFIX: &str = "]}";
+const CANCEL_RETRY_INTERVAL: Duration = Duration::from_millis(5);
 
 enum Command {
     Add {
@@ -40,14 +46,19 @@ enum Command {
         request: String,
         id: Value,
     },
-    Cancel {
-        chain: u64,
-        id: Value,
-    },
     Remove {
         chain: u64,
         reply: Reply<()>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestState {
+    Queued,
+    Sent,
+    CancelBeforeSend,
+    CancelPending,
+    CancelSent,
 }
 
 struct Shared {
@@ -56,7 +67,7 @@ struct Shared {
     chains: Mutex<HashMap<u64, bool>>,
     // A canceled ID remains reserved until the engine acknowledges its end.
     // This prevents a late response from releasing a newer same-ID request.
-    pending: Mutex<HashMap<(u64, String), bool>>,
+    pending: Mutex<HashMap<(u64, String), RequestState>>,
     max_pending: usize,
     max_size: usize,
 }
@@ -78,17 +89,52 @@ impl Shared {
         self.chains.lock().remove(&chain);
         self.pending.lock().retain(|(owner, _), _| *owner != chain);
     }
+
+    fn cancel(&self, chain: u64, id: &Value) -> bool {
+        let mut pending = self.pending.lock();
+        let Some(state) = pending.get_mut(&(chain, id.to_string())) else {
+            return false;
+        };
+        match state {
+            RequestState::Queued => *state = RequestState::CancelBeforeSend,
+            RequestState::Sent => *state = RequestState::CancelPending,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Retry within the original request's reservation until the native queue
+    /// accepts the notification. A terminal response removes that reservation.
+    fn forward_cancellations(
+        &self,
+        mut enqueue: impl FnMut(u64, String) -> Result<(), HandleRpcError>,
+    ) -> Result<bool, HandleRpcError> {
+        let mut retry = false;
+        for ((chain, id), state) in self.pending.lock().iter_mut() {
+            if *state != RequestState::CancelPending {
+                continue;
+            }
+            let message = format!("{CANCEL_PREFIX}{id}{CANCEL_SUFFIX}");
+            match enqueue(*chain, message) {
+                Ok(()) => *state = RequestState::CancelSent,
+                Err(HandleRpcError::TooManyPendingRequests { .. }) => retry = true,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(retry)
+    }
 }
 
-/// A peer-connected GP 0.8.0 light client with explicit bounded ownership.
+/// A peer-connected JAM light client with explicit bounded ownership.
 ///
 /// Each instance owns one active chain, so response IDs are unambiguous.
 /// ``response_callback`` runs on the native owner thread. It should only wake
 /// an event loop or enqueue into a bounded queue, never block awaiting Python
 /// work on the caller's thread. No duplicate response queue is retained here.
-#[pyclass]
+#[pyclass(module = "smoldot_jam")]
 pub struct JamSmoldotClient {
     commands: AsyncSender<Command>,
+    cancel_wakeup: AsyncSender<()>,
     shutdown: AsyncSender<()>,
     thread: Mutex<Option<JoinHandle<()>>>,
     shared: Arc<Shared>,
@@ -96,8 +142,12 @@ pub struct JamSmoldotClient {
 
 #[pymethods]
 impl JamSmoldotClient {
+    /// The Graypaper version this binding's native engine verifies.
+    #[classattr]
+    const PROTOCOL_VERSION: &'static str = smoldot_jam_core::jam::PROTOCOL_VERSION;
+
     #[new]
-    #[pyo3(signature = (response_callback, max_pending_requests=64, queue_size=256, max_size=33_554_432))]
+    #[pyo3(signature = (response_callback, max_pending_requests=64, queue_size=256, max_size=DEFAULT_MAX_MESSAGE_SIZE))]
     fn new(
         py: Python<'_>,
         response_callback: Py<PyAny>,
@@ -121,6 +171,7 @@ impl JamSmoldotClient {
             ));
         }
         let (commands, command_rx) = async_channel::bounded(max_pending_requests);
+        let (cancel_wakeup, cancel_rx) = async_channel::bounded(1);
         let (shutdown, shutdown_rx) = async_channel::bounded(1);
         let shared = Arc::new(Shared {
             closed: AtomicBool::new(false),
@@ -132,11 +183,12 @@ impl JamSmoldotClient {
         });
         let owner = shared.clone();
         let worker = thread::Builder::new()
-            .name("jamsdk-light-owner".into())
+            .name("smoldot-jam-owner".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     future::block_on(run(
                         command_rx,
+                        cancel_rx,
                         shutdown_rx,
                         &owner,
                         &response_callback,
@@ -160,6 +212,7 @@ impl JamSmoldotClient {
             .map_err(|error| exceptions::PyRuntimeError::new_err(error.to_string()))?;
         Ok(Self {
             commands,
+            cancel_wakeup,
             shutdown,
             thread: Mutex::new(Some(worker)),
             shared,
@@ -219,6 +272,11 @@ impl JamSmoldotClient {
             .ok_or_else(|| exceptions::PyKeyError::new_err("unknown JAM chain ID"))?;
         enforce_read_policy(&request, provisional).map_err(exceptions::PyValueError::new_err)?;
         let key = (chain_id, id.to_string());
+        if CANCEL_PREFIX.len() + key.1.len() + CANCEL_SUFFIX.len() > MAX_RPC_REQUEST_BYTES {
+            return Err(exceptions::PyValueError::new_err(
+                "request ID exceeds the native cancellation message limit",
+            ));
+        }
         {
             let mut pending = self.shared.pending.lock();
             if pending.len() >= self.shared.max_pending {
@@ -231,7 +289,7 @@ impl JamSmoldotClient {
                     "request ID is already owned by this chain",
                 ));
             }
-            pending.insert(key.clone(), true);
+            pending.insert(key.clone(), RequestState::Queued);
         }
         if self
             .commands
@@ -252,32 +310,17 @@ impl JamSmoldotClient {
 
     /// Release local ownership and ask the native read scheduler to cancel.
     /// Late acknowledgments still reach the callback for unsubscribe cleanup.
-    fn cancel_request(
-        &self,
-        py: Python<'_>,
-        chain_id: u64,
-        request_id: &Bound<'_, PyAny>,
-    ) -> PyResult<()> {
+    fn cancel_request(&self, chain_id: u64, request_id: &Bound<'_, PyAny>) -> PyResult<()> {
         let id = python_id(request_id)?;
-        let cancel = {
-            let mut pending = self.shared.pending.lock();
-            match pending.get_mut(&(chain_id, id.to_string())) {
-                Some(active) if *active => {
-                    *active = false;
-                    true
-                }
-                _ => false,
-            }
-        };
-        if cancel {
-            let sender = self.commands.clone();
-            py.detach(move || {
-                sender.send_blocking(Command::Cancel {
-                    chain: chain_id,
-                    id,
-                })
-            })
-            .map_err(|_| exceptions::PyRuntimeError::new_err("JAM owner is closed"))?;
+        // The channel is a coalesced wakeup. Pending entries own cancellation
+        // until it is forwarded or the original response arrives.
+        if self.shared.cancel(chain_id, &id)
+            && self
+                .cancel_wakeup
+                .try_send(())
+                .is_err_and(|error| error.is_closed())
+        {
+            return Err(exceptions::PyRuntimeError::new_err("JAM owner is closed"));
         }
         Ok(())
     }
@@ -336,7 +379,7 @@ impl JamSmoldotClient {
             .pending
             .lock()
             .values()
-            .filter(|active| **active)
+            .filter(|state| matches!(state, RequestState::Queued | RequestState::Sent))
             .count()
     }
 }
@@ -372,10 +415,11 @@ fn validate_spec(spec_json: &str, expected: &[u8], max_size: usize) -> Result<()
     if spec_json.len() > max_size {
         return Err("chain specification exceeds native message limit".into());
     }
-    let spec = smoldot_jam::jam::chain_spec::JamChainSpec::from_json_bytes(spec_json.as_bytes())
-        .map_err(|error| format!("invalid JAM specification: {error:?}"))?;
+    let spec =
+        smoldot_jam_core::jam::chain_spec::JamChainSpec::from_json_bytes(spec_json.as_bytes())
+            .map_err(|error| format!("invalid JAM specification: {error:?}"))?;
     let encoded = spec.genesis_header().encode(spec.params());
-    if smoldot_jam::jam::codec::header_hash(&encoded) != expected {
+    if smoldot_jam_core::jam::codec::header_hash(&encoded) != expected {
         return Err("JAM specification does not match expected genesis hash".into());
     }
     Ok(())
@@ -455,41 +499,72 @@ fn response(chain: u64, mut stream: Responses) -> BoxFuture<'static, Response> {
 
 enum Event {
     Stop,
+    WakeCancellation,
     Command(Command),
     Response(Response),
 }
 
 async fn run(
     commands: AsyncReceiver<Command>,
+    cancel_wakeup: AsyncReceiver<()>,
     shutdown: AsyncReceiver<()>,
     shared: &Arc<Shared>,
     callback: &Py<PyAny>,
     queue_size: usize,
 ) {
-    let platform = DefaultPlatform::new("jamsdk-light".into(), env!("CARGO_PKG_VERSION").into());
+    let platform = DefaultPlatform::new("smoldot-jam".into(), env!("CARGO_PKG_VERSION").into());
     let mut engine: Client<Arc<DefaultPlatform>, ()> = Client::new(platform.clone());
     let mut chains: HashMap<u64, ChainId> = HashMap::new();
     let mut next_chain = 0u64;
     let mut responses = FuturesUnordered::<BoxFuture<'static, Response>>::new();
     loop {
+        let retry = match shared.forward_cancellations(|chain, message| match chains.get(&chain) {
+            Some(native) => engine.json_rpc_request(message, *native),
+            None => Ok(()),
+        }) {
+            Ok(retry) => retry,
+            Err(error) => {
+                *shared.fatal.lock() =
+                    Some(format!("JAM cancellation could not be queued: {error}"));
+                break;
+            }
+        };
         let event = future::or(
             async {
                 let _ = shutdown.recv().await;
                 Event::Stop
             },
             future::or(
-                async { commands.recv().await.map_or(Event::Stop, Event::Command) },
-                async {
-                    if responses.is_empty() {
-                        future::pending::<()>().await;
-                    }
-                    Event::Response(responses.next().await.expect("nonempty response set"))
-                },
+                future::or(
+                    async {
+                        cancel_wakeup
+                            .recv()
+                            .await
+                            .map_or(Event::Stop, |()| Event::WakeCancellation)
+                    },
+                    async {
+                        if !retry {
+                            future::pending::<()>().await;
+                        }
+                        platform.sleep(CANCEL_RETRY_INTERVAL).await;
+                        Event::WakeCancellation
+                    },
+                ),
+                future::or(
+                    async { commands.recv().await.map_or(Event::Stop, Event::Command) },
+                    async {
+                        if responses.is_empty() {
+                            future::pending::<()>().await;
+                        }
+                        Event::Response(responses.next().await.expect("nonempty response set"))
+                    },
+                ),
             ),
         )
         .await;
         match event {
             Event::Stop => break,
+            Event::WakeCancellation => continue,
             Event::Command(Command::Add {
                 spec,
                 allow_provisional,
@@ -541,31 +616,40 @@ async fn run(
                 }
             }
             Event::Command(Command::Request { chain, request, id }) => {
-                let result = chains
-                    .get(&chain)
-                    .ok_or_else(|| "unknown JAM chain ID".to_string())
-                    .and_then(|native| {
-                        engine
-                            .json_rpc_request(request, *native)
-                            .map_err(|error| format!("{error:?}"))
-                    });
-                if let Err(error) = result {
-                    shared.pending.lock().remove(&(chain, id.to_string()));
+                let key = (chain, id.to_string());
+                let result = {
+                    let mut pending = shared.pending.lock();
+                    let Some(state) = pending.get_mut(&key) else {
+                        continue;
+                    };
+                    let result = if *state == RequestState::CancelBeforeSend {
+                        Err((-32800, "JAM SDK request cancelled".to_string()))
+                    } else {
+                        chains
+                            .get(&chain)
+                            .ok_or_else(|| (-32041, "unknown JAM chain ID".to_string()))
+                            .and_then(|native| {
+                                engine
+                                    .json_rpc_request(request, *native)
+                                    .map_err(|error| (-32041, error.to_string()))
+                            })
+                    };
+                    match &result {
+                        Ok(()) => *state = RequestState::Sent,
+                        Err(_) => {
+                            pending.remove(&key);
+                        }
+                    }
+                    result
+                };
+                if let Err((code, message)) = result {
                     let message = serde_json::json!({"jsonrpc":"2.0", "id":id,
-                        "error":{"code":-32041,"message":error}})
+                        "error":{"code":code,"message":message}})
                     .to_string();
                     if let Err(error) = invoke(callback, &message) {
                         *shared.fatal.lock() = Some(error);
                         break;
                     }
-                }
-            }
-            Event::Command(Command::Cancel { chain, id }) => {
-                if let Some(native) = chains.get(&chain) {
-                    let request =
-                        serde_json::json!({"jsonrpc":"2.0", "method":"jam_cancel", "params":[id]})
-                            .to_string();
-                    let _ = engine.json_rpc_request(request, *native);
                 }
             }
             Event::Command(Command::Remove { chain, reply }) => {
@@ -615,6 +699,11 @@ async fn run(
     }
 }
 
+#[pymodule]
+fn smoldot_jam(module: &Bound<'_, pyo3::types::PyModule>) -> PyResult<()> {
+    module.add_class::<JamSmoldotClient>()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,8 +751,8 @@ mod tests {
             fatal: Mutex::new(None),
             chains: Mutex::new(HashMap::from([(1, false), (2, true)])),
             pending: Mutex::new(HashMap::from([
-                ((1, "0".into()), true),
-                ((2, "0".into()), true),
+                ((1, "0".into()), RequestState::Sent),
+                ((2, "0".into()), RequestState::Sent),
             ])),
             max_pending: 2,
             max_size: 1024,
@@ -672,7 +761,58 @@ mod tests {
         assert_eq!(*shared.chains.lock(), HashMap::from([(2, true)]));
         assert_eq!(
             *shared.pending.lock(),
-            HashMap::from([((2, "0".into()), true)])
+            HashMap::from([((2, "0".into()), RequestState::Sent)])
         );
+    }
+
+    #[test]
+    fn cancellation_keeps_request_ownership_when_engine_inbox_is_full() {
+        let sent = (0, "0".to_owned());
+        let queued = (0, "\"0\"".to_owned());
+        let shared = Shared {
+            closed: AtomicBool::new(false),
+            fatal: Mutex::new(None),
+            chains: Mutex::new(HashMap::from([(0, false)])),
+            pending: Mutex::new(HashMap::from([
+                (sent.clone(), RequestState::Sent),
+                (queued.clone(), RequestState::Queued),
+            ])),
+            max_pending: 2,
+            max_size: 1024,
+        };
+        assert!(shared.cancel(0, &serde_json::json!(0)));
+        assert!(shared.cancel(0, &serde_json::json!("0")));
+        assert!(!shared.cancel(0, &serde_json::json!(0)));
+        let mut attempts = Vec::new();
+        let retry = shared
+            .forward_cancellations(|chain, message| {
+                attempts.push((chain, serde_json::from_str::<Value>(&message).unwrap()));
+                Err(HandleRpcError::TooManyPendingRequests {
+                    json_rpc_request: message,
+                })
+            })
+            .unwrap();
+        assert!(retry);
+        assert_eq!(shared.pending.lock()[&sent], RequestState::CancelPending);
+        assert_eq!(
+            shared.pending.lock()[&queued],
+            RequestState::CancelBeforeSend
+        );
+        assert!(!shared
+            .forward_cancellations(|chain, message| {
+                attempts.push((chain, serde_json::from_str::<Value>(&message).unwrap()));
+                Ok(())
+            })
+            .unwrap());
+        let notification =
+            serde_json::json!({"jsonrpc":"2.0", "method":"jam_cancel", "params":[0]});
+        assert_eq!(attempts, vec![(0, notification.clone()), (0, notification)]);
+        assert_eq!(shared.pending.lock()[&sent], RequestState::CancelSent);
+        // The terminal response frees the ID. A later owner does not inherit
+        // the old request's cancellation.
+        shared.pending.lock().insert(sent, RequestState::Queued);
+        assert!(!shared
+            .forward_cancellations(|_, _| panic!("stale cancellation"))
+            .unwrap());
     }
 }
