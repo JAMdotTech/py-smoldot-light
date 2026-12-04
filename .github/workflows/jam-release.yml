@@ -131,11 +131,13 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/jam-v')
     runs-on: ubuntu-24.04
     environment: pypi-jam
-    permissions:
-      id-token: write
+    permissions: {}
     steps:
       - uses: actions/download-artifact@v8.0.2
         with:
           name: smoldot-jam-distributions
           path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          attestations: false
